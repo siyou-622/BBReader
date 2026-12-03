@@ -4,6 +4,7 @@ import {saveVault,readVault,deleteVault,validCredentials} from './vault.js';
 import {createDownloadBatch,finishBatchFile} from './downloads.js';
 import {scanChanges,discoverFile,observeFile,unverifiedFile,completeChanges} from './changes.js';
 import {scanProgress} from './scan-progress.js';
+import {mergeAssignmentDetail,applyGradeRows} from './assignments.js';
 import { ORIGIN, PORTAL, DAY, campusDay, dailyDue, nextCheck, checkTime, cleanName, sameAccountLabel, browserFilename, readURL, bbURL, digest, calendarDate, attachmentName } from './core.js';
 const HOST = 'cn.sustech.bbreader', DAILY = 'daily-nine', RESUME = 'resume-job';
 let running = false, creatingParser, syncingReminders=false;
@@ -144,13 +145,10 @@ async function step(task, s) {
   };
   if (task.kind==='detail') {
     const a = s.assignments.find(a=>a.courseId===c.id && a.id===task.id);
-    Object.assign(a,parsed,{checked:Date.now(),dueSource:'detail'}); return;
+    mergeAssignmentDetail(a,parsed,Date.now()); return;
   }
   if (task.kind==='grades') {
-    for (const a of s.assignments.filter(a=>a.courseId===c.id)) {
-      const rows = parsed.filter(r=>r.title===a.title);
-      if(rows.length===1 && rows[0].status!=='unknown') a.status=rows[0].status;
-    } return;
+    applyGradeRows(s.assignments,c.id,parsed,Date.now()); return;
   }
   if (!parsed.valid) throw new Error('页面不是可识别的课程内容，已保留旧数据');
   for (const p of parsed.pages) add({kind:'content',url:p.url,courseId:c.id,path:[...task.path,cleanName(p.title)],depth:(task.depth||0)+1});
@@ -215,7 +213,7 @@ async function pump() {
         await step(task,s);
       } catch (e) {
         if (/重新登录|different/i.test(e.message)) throw e;
-        s.warnings.push(`${s.courses.find(c=>c.id===task.courseId)?.name}: ${e.message}`);
+        s.warnings.push(`${s.courses.find(c=>c.id===task.courseId)?.name}: ${task.kind==='grades'?'提交状态核对失败，已保留原记录；请稍后重新检查。':''}${e.message}`);
       }
       s.job.pages=(s.job.pages??s.job.done)+(task.kind==='fileInfo'?0:1);
       s.job.queue.splice(index,1); s.job.done++;

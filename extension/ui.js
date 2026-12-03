@@ -2,6 +2,7 @@ import {CAS_PERMISSION} from './auth.js';
 import {makeICS,campusDay,ORIGIN,DAY} from './core.js';
 import {fileMetadata,formatSize} from './downloads.js';
 import {scanProgress} from './scan-progress.js';
+import {assignmentDone} from './assignments.js';
 const $=id=>document.getElementById(id), demo=!globalThis.chrome?.runtime?.id;
 let archiveConfig={courses:{}},desktopDownloads=null,platformOS=demo?(new URLSearchParams(location.search).get('platform')||'mac'):null;
 let previewSettings={mode:'internal'},previewSettingsBusy=false,changeFilter='all';
@@ -52,7 +53,7 @@ function note(text){
 }
 function link(title,url){const a=el('a',title);if(/^https:\/\//.test(url||'')){a.href=url;a.target='_blank';a.rel='noreferrer';}return a;}
 async function refresh(){try{const response=await api({op:'state'}),previous=state.integrationMode;state=response.state;platformOS=response.platform||platformOS;desktopDownloads=response.desktopDownloads||desktopDownloads;if(globalThis.bbDesktop){const [available,settings,softwareUpdate,startup]=await Promise.all([bbDesktop.invoke('file.status'),bbDesktop.invoke('preview.settings'),bbDesktop.invoke('updates.status'),bbDesktop.invoke('startup.status')]);previewSettings=settings;updateState=softwareUpdate;startupState=startup;for(const f of Object.values(state.files||{}))f.localMissing=available[f.key]===false;}if(state.integrationMode==='macos'&&previous!=='macos'){try{archiveConfig=await api({op:'nativeStatus'});}catch(e){archiveConfig={courses:{},error:e.message};}}render();$('nextCheck').textContent=state.enabled!==false&&response.nextCheck?`下次自动检查：${format(response.nextCheck)}（UTC+8）`:'';}catch(e){note(e.message);}}
-const isDone=a=>state.integrationMode==='macos'?a.reminderCompleted===true||['submitted','graded'].includes(a.status):a.localCompleted??['submitted','graded'].includes(a.status);
+const isDone=a=>assignmentDone(a,state.integrationMode);
 const enabledCourse=id=>state.courses.some(c=>c.id===id&&c.enabled);
 function activeAssignments(){return state.assignments.filter(a=>enabledCourse(a.courseId));}
 const activeFiles=()=>Object.values(state.files||{}).filter(f=>enabledCourse(f.courseId));
@@ -106,16 +107,17 @@ function renderStatus(){
 }
 
 function groupOf(a){
+  if(isDone(a))return 'done';
   if(!a.due)return 'none';
   const due=Date.parse(a.due);if(due<Date.now())return 'past';
   const diff=Math.round((Date.parse(campusDay(due))-Date.parse(campusDay()))/DAY);
   return diff<=0?'today':diff===1?'tomorrow':diff<7?'week':'later';
 }
-const GROUPS=[['past','已过截止'],['today','今天'],['tomorrow','明天'],['week','未来七天'],['later','更晚'],['none','未设置精确截止时间']];
+const GROUPS=[['past','已过截止 · 提交待核对'],['today','今天'],['tomorrow','明天'],['week','未来七天'],['later','更晚'],['none','未设置精确截止时间'],['done','已完成']];
 function relative(ms){
   const d=ms-Date.now(),abs=Math.abs(d);
   const t=abs<3600000?`${Math.max(1,Math.round(abs/60000))} 分钟`:abs<2*DAY?`${Math.round(abs/3600000)} 小时`:`${Math.round(abs/DAY)} 天`;
-  return d>=0?`还剩 ${t}`:`已逾期 ${t}`;
+  return d>=0?`还剩 ${t}`:`已过截止 ${t} · 提交待核对`;
 }
 
 function assignmentCard(a){
@@ -123,7 +125,7 @@ function assignmentCard(a){
   const card=el('article',undefined,'assignment'+(done?' done':''));card.style.setProperty('--course',courseColor(a.courseId));
   const check=el('div',undefined,'check');
   if(state.integrationMode!=='macos'){
-    const checkbox=el('input');checkbox.type='checkbox';checkbox.checked=done;checkbox.title='标记为已完成（仅保存在本机，不会提交作业）';checkbox.setAttribute('aria-label',`标记完成：${a.courseName} · ${a.title}`);
+    const checkbox=el('input');checkbox.type='checkbox';checkbox.checked=done;checkbox.disabled=['submitted','graded'].includes(a.status);checkbox.title=checkbox.disabled?'Blackboard 已确认提交或评阅':'标记为已完成（仅保存在本机，不会提交作业）';checkbox.setAttribute('aria-label',`标记完成：${a.courseName} · ${a.title}`);
     checkbox.onchange=()=>run(async()=>{checkbox.disabled=true;try{await api({op:'completeAssignment',courseId:a.courseId,id:a.id,completed:checkbox.checked});await refresh();}catch(e){checkbox.checked=isDone(a);throw e;}finally{checkbox.disabled=false;}});
     check.append(checkbox);
   }

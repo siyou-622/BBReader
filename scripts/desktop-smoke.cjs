@@ -25,8 +25,12 @@ async function waitPDF(page){
   await fs.mkdir(downloads,{recursive:true});
   const files=Object.fromEntries(['a','b','other'].map((key,i)=>[key,{key,id:key,courseId:i===2?'c2':'c1',name:i===0?'Lecture.pdf':'Exercises.pdf',url:ORIGIN+'/bbcswebdav/xid-'+key,relative:['Term','Course',i===0?'Lecture.pdf':'Exercises.pdf'],seen:1}]));
   files.a.uploadedTime='2026年10月8日 14:30';
+  const assignments=[
+    {id:'a1',courseId:'c1',courseName:'示例课程',title:'Homework',due:'2000-12-01T15:59:00Z',status:'unknown',url:ORIGIN,checked:1},
+    {id:'a2',courseId:'c1',courseName:'示例课程',title:'Already submitted',due:'2000-12-01T15:59:00Z',status:'submitted',localCompleted:false,url:ORIGIN,checked:1}
+  ];
   const fileChanges={run:1,checkedAt:1,initial:false,added:['other'],updated:['a'],unverified:[],partial:false};
-  await fs.writeFile(path.join(profile,'desktop-state.json'),JSON.stringify({storage:{state:{account:'smoke',accountLabel:'Fixture',integrationMode:'browser',enabled:false,autoDownload:false,status:'课程和作业检查完成',courses:[{id:'c1',name:'示例课程',enabled:true},{id:'c2',name:'其他课程',enabled:true}],fileChanges,assignments:[{id:'a1',courseId:'c1',courseName:'示例课程',title:'Homework',due:'2026-12-01T15:59:00Z',status:'unknown',url:ORIGIN,checked:1}],files,notes:{p:{courseId:'c1',path:[],items:[{title:'Notes',body:'Example content',links:[]}]}},warnings:[],lastRun:1,lastSync:1}},downloads:[],alarms:{},permissions:[]}));
+  await fs.writeFile(path.join(profile,'desktop-state.json'),JSON.stringify({storage:{state:{account:'smoke',accountLabel:'Fixture',integrationMode:'browser',enabled:false,autoDownload:false,status:'课程和作业检查完成',courses:[{id:'c1',name:'示例课程',enabled:true},{id:'c2',name:'其他课程',enabled:true}],fileChanges,assignments,files,notes:{p:{courseId:'c1',path:[],items:[{title:'Notes',body:'Example content',links:[]}]}},warnings:[],lastRun:1,lastSync:1}},downloads:[],alarms:{},permissions:[]}));
   let app;
   const waitExport=async extension=>{
     for(let i=0;i<300;i++){
@@ -62,6 +66,19 @@ async function waitPDF(page){
     assert.equal(await page.evaluate(()=>typeof require),'undefined');
     assert.equal(await page.locator('#preview').isVisible(),false);
     assert.equal(await page.locator('#openWidget').count(),0);
+    assert.equal(await page.locator('.assignment').count(),1,'submitted work with localCompleted=false must leave pending');
+    assert.equal(await page.locator('#lateCount').textContent(),'1');
+    assert.match(await page.locator('.assignment').textContent(),/已过截止.*提交待核对/);
+    assert.doesNotMatch(await page.locator('.assignment').textContent(),/已逾期/);
+    await page.locator('[data-filter="submitted"]').click();
+    assert.equal(await page.locator('.assignment').count(),1);
+    assert.match(await page.locator('.group-title').textContent(),/已完成/);
+    assert.equal(await page.locator('.assignment input').isChecked(),true);
+    assert.equal(await page.locator('.assignment input').isDisabled(),true);
+    assert.doesNotMatch(await page.locator('.assignment').textContent(),/已过截止|已逾期/);
+    await app.evaluate(({BrowserWindow})=>{BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes('/index.html')).showInactive();});
+    await page.screenshot({path:path.join(output,'desktop-assignment-completed.png'),fullPage:true});
+    await page.locator('[data-filter="open"]').click();
     await page.locator('[data-view="settings"]').click();
     await page.waitForFunction(()=>!document.querySelector('#launchAtLogin').disabled&&document.querySelector('#launchAtLogin').checked);
     assert.deepEqual(await app.evaluate(()=>globalThis.bbSmokeStartupCalls),[true]);
@@ -233,7 +250,10 @@ async function waitPDF(page){
         else if(url.pathname.endsWith('/launcher'))body='<div id="courseMenuPalette_contents"><a href="/webapps/blackboard/content/listContent.jsp?course_id=_1_1&amp;content_id=_2_1">Lectures</a></div>';
         else if(url.pathname.endsWith('/listContent.jsp'))body='<div id="content"><ul id="content_listContainer"><li id="contentListItem:_3_1"><h3><a href="/webapps/assignment/uploadAssignment?course_id=_1_1&amp;content_id=_3_1&amp;mode=view">Homework</a></h3><a href="/bbcswebdav/xid-99_1">Scan.pdf</a><div class="vtbegenerated">Scan notes</div></li>'+((globalThis.bbSmokeCatalog||0)>0?'<li id="contentListItem:_4_1"><h3>Extra</h3><a href="/bbcswebdav/xid-100_1">ScanExtra.pdf</a></li>':'')+'</ul></div>';
         else if(url.pathname.endsWith('/uploadAssignment'))body=`<div id="content">Due Date December 1, ${year} 11:59 PM Points Possible 100</div>`;
-        else if(url.pathname.endsWith('/myGrades'))body='<div id="grades_wrapper"><div class="submitted_item_row"><div class="gradable"><span id="_3_1">Homework</span></div><div class="activity">Submitted</div></div></div>';
+        else if(url.pathname.endsWith('/myGrades')){
+          if(globalThis.bbSmokeCatalog===2)return new Response('Temporary grade-service failure',{status:503});
+          body=globalThis.bbSmokeCatalog?'<div id="grades_wrapper"></div>':'<div id="grades_wrapper"><div class="gradeRow"><div class="gradable"><a href="/webapps/assignment/uploadAssignment?course_id=_1_1&amp;content_id=_3_1"> HOMEWORK&nbsp; </a></div><div class="gradeStatus"><img alt="Needs Grading"></div></div></div>';
+        }
         else if(url.pathname.includes('/calendarData/')){body='[]';type='application/json';}
         else if(url.pathname.startsWith('/bbcswebdav/')){body='%PDF-1.4\nScan fixture\n%%EOF';type='application/pdf';}
         else return new Response('Unknown fixture',{status:404});
@@ -249,6 +269,7 @@ async function waitPDF(page){
     result=await waitState(page,state=>!state.job&&(state.lastSync||state.lastError));
     assert.equal(result.state.lastError,null,result.state.lastError);assert.equal(result.state.courses.length,1);assert.equal(result.state.courses[0].name,'Hidden current course');
     assert.equal(result.state.assignments[0].status,'submitted');assert.match(result.state.assignments[0].due,/12-01T15:59:00/);
+    await page.evaluate(()=>chrome.runtime.sendMessage({op:'completeAssignment',courseId:'_1_1',id:'_3_1',completed:false}));
     assert.ok(result.state.files['_1_1:99_1']);assert.equal(result.state.files['_1_1:99_1'].browserDownload,undefined,'scan-only must retain the catalog without downloading');
     assert.equal(result.state.fileChanges.initial,true);assert.deepEqual(result.state.fileChanges.added,['_1_1:99_1']);assert.deepEqual(result.state.fileChanges.updated,[]);
     await page.evaluate(()=>chrome.runtime.sendMessage({op:'files'}));
@@ -262,6 +283,7 @@ async function waitPDF(page){
       assert.equal(result.state.lastError,null);return result.state;
     };
     const changed=await runCheck(1);
+    assert.equal(changed.assignments[0].status,'submitted','an unknown detail plus empty grades cannot erase a submission');
     assert.deepEqual(changed.fileChanges.added,['_1_1:100_1']);assert.deepEqual(changed.fileChanges.updated,['_1_1:99_1']);assert.equal(changed.fileChanges.initial,false);
     await page.locator('#viewAddedFiles').click();assert.equal(await page.locator('.file').count(),1);assert.match(await page.locator('.file').textContent(),/ScanExtra/);
     await page.locator('.file input[type=checkbox]').check();
@@ -269,6 +291,8 @@ async function waitPDF(page){
     await page.screenshot({path:path.join(output,'desktop-changes.png'),fullPage:true});
     await page.locator('#showAllFiles').click();assert.equal(await page.locator('.file').count(),2);assert.equal(await page.locator('.file input:checked').count(),1);
     const unchanged=await runCheck(2);assert.deepEqual(unchanged.fileChanges.added,[]);assert.deepEqual(unchanged.fileChanges.updated,[]);
+    assert.equal(unchanged.assignments[0].status,'submitted','temporary grade failure must retain confirmed status');
+    assert.ok(unchanged.warnings.some(w=>w.includes('提交状态核对失败')));
     await page.waitForFunction(()=>document.querySelector('#viewAddedFiles').disabled&&document.querySelector('#viewUpdatedFiles').disabled);
     const partial=await runCheck(3);assert.deepEqual(partial.fileChanges.unverified,['_1_1:100_1']);assert.equal(partial.fileChanges.partial,true);assert.deepEqual(partial.fileChanges.updated,[]);
     await page.waitForFunction(()=>document.querySelector('#fileChangeNote').textContent.includes('未能核对'));

@@ -2,6 +2,40 @@ import {parseEnrollments} from './courses.js';
 import { bbURL, parseDue, ORIGIN } from './core.js';
 const text = e => (e?.textContent || '').replace(/\s+/g, ' ').trim();
 const links = e => [...(e?.querySelectorAll('a[href]') || [])];
+function fieldText(element){
+  if(!element)return '';
+  const walker=element.ownerDocument.createTreeWalker(element,4),parts=[];
+  for(let node=walker.nextNode();node;node=walker.nextNode())parts.push(node.textContent);
+  return parts.join(' ').replace(/\s+/g,' ').trim();
+}
+function submissionStatus(value){
+  const raw=String(value||'').replace(/\s+/g,' ').trim();
+  const notSubmitted=/\b(?:not\s+(?:yet\s+)?submitted|unsubmitted|draft|in progress)\b|未提交|尚未提交|草稿|进行中/i.test(raw);
+  if(notSubmitted)return 'unknown';
+  const notGraded=/\b(?:not\s+(?:yet\s+)?graded|ungraded)\b|未评分|尚未评分|未评阅/i.test(raw);
+  if(!notGraded&&/\bgraded\b|已评分|已评阅|已批改/i.test(raw))return 'graded';
+  return /\bsubmitted\b|\b(?:needs?|awaiting|pending) grading\b|已提交|需要评分|需评分|待评分|等待评分|待批改|需要评阅/i.test(raw)?'submitted':'unknown';
+}
+function statusText(element){
+  if(!element)return '';
+  return [fieldText(element),...[element,...element.querySelectorAll('[alt],[title],[aria-label]')].flatMap(e=>[e.getAttribute('alt'),e.getAttribute('title'),e.getAttribute('aria-label')].filter(Boolean))].join(' ');
+}
+function detailStatus(main){
+  const statuses=[...main.querySelectorAll('.submissionStatus,.submission-status,#submissionStatus,.gradeStatus,[data-submission-status]')].map(e=>submissionStatus(`${statusText(e)} ${e.getAttribute('data-submission-status')||''}`));
+  if(statuses.includes('graded'))return 'graded';
+  if(statuses.includes('submitted'))return 'submitted';
+  for(const label of main.querySelectorAll('dt,th,td,.label,.detailsLabel')){
+    if(!/^(?:Submission Status|Grading Status|Status|提交状态|评分状态|状态)\s*[:：]?$/i.test(text(label)))continue;
+    const status=submissionStatus(statusText(label.nextElementSibling));
+    if(status!=='unknown')return status;
+  }
+  // Empty history headings and upload/draft forms do not prove submission.
+  // Require a date immediately following the submission-date label. Prefer a
+  // single attempt/field so another attempt's draft does not hide a valid one.
+  const date=/(?:Submission Date|Date Submitted|提交日期|提交时间)\s*[:：]?\s*(?:(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s+)?(?:20\d{2}\s*[-/年]\s*\d{1,2}\s*[-/月]\s*\d{1,2}|(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2},?\s+20\d{2})/i;
+  const fields=[...main.querySelectorAll('tr,.field,.submissionReceipt,.submissionDetails,dl'),main].filter(e=>date.test(fieldText(e)));
+  return fields.some(e=>!fields.some(child=>child!==e&&e.contains(child))&&!/\bdraft\b|草稿/i.test(fieldText(e)))?'submitted':'unknown';
+}
 // Only explicitly labelled upload dates. A due date, generic <time>, or HTTP
 // Last-Modified is not proof of when a teacher uploaded an attachment.
 function uploadedTime(attachment,item){
@@ -38,18 +72,25 @@ export function parseHTML(html, url, kind) {
   // Some launchers serve the menu directly instead of redirecting to courseMain.
   const courseId = context?.searchParams.get('course_id') || (kind==='course'&&context?.pathname==='/webapps/blackboard/execute/launcher'&&context.searchParams.get('type')==='Course'&&/^_\d+_\d+$/.test(context.searchParams.get('id')||'')?context.searchParams.get('id'):null);
   if (kind === 'detail') {
-    const raw = text(main);
+    const raw = fieldText(main);
     const dueRaw = raw.match(/(?:Due Date|截止日期|到期日期|截止时间)\s*(.{0,130}?)(?=Points Possible|可能得分|满分|Assignment Submission|作业提交|$)/i)?.[1] || '';
     const due = parseDue(dueRaw);
-    const submitted = /Submission Date|提交日期/.test(raw) && !/Draft|草稿/i.test(raw);
     const info = main.querySelector('#assignmentInfo') || main.querySelector('.field');
-    return { due, dueRaw: dueRaw.slice(0,150), status: submitted ? 'submitted' : 'unknown', description: text(info).slice(0,2500) };
+    return { due, dueRaw: dueRaw.slice(0,150), status: detailStatus(main), description: text(info).slice(0,2500) };
   }
   if (kind === 'grades') {
-    return [...doc.querySelectorAll('#grades_wrapper > *, .gradeRow')].map(row => {
-      const title = text(row.querySelector('.gradable > span[id],.gradable > a,.name,.itemName'));
-      const activity = text(row.querySelector('.activity,.lastActivity'))+' '+[...row.querySelectorAll('.gradeStatus img[alt]')].map(e=>e.alt).join(' ');
-      return { title, status: row.classList.contains('graded_item_row') || /Graded|已评分|已评阅/i.test(activity) ? 'graded' : row.classList.contains('submitted_item_row') || /Submitted|已提交|Needs Grading|需要评分/i.test(activity) ? 'submitted' : 'unknown' };
+    const rows=[...doc.querySelectorAll('#grades_wrapper > *,#grades_wrapper .graded_item_row,#grades_wrapper .submitted_item_row,#grades_wrapper .gradable_item_row,.gradeRow')];
+    return rows.filter(row=>!rows.some(child=>child!==row&&row.contains(child)&&child.querySelector('.gradable,.name,.itemName'))).map(row => {
+      const title = text(row.querySelector('.gradable > span[id],.gradable > a,.gradable .itemName,.name,.itemName'));
+      const statuses=[...row.querySelectorAll('.activity,.lastActivity,.gradeStatus,.submissionStatus')].map(e=>submissionStatus(statusText(e)));
+      const grade=text(row.querySelector('.grade .gradeValue,.grade .value,.grade'));
+      const status=row.classList.contains('graded_item_row')||statuses.includes('graded')||/^\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)?\s*%?$/.test(grade)?'graded':row.classList.contains('submitted_item_row')||statuses.includes('submitted')?'submitted':'unknown';
+      const ids=[...new Set(links(row).flatMap(a=>{
+        const u=bbURL(a.getAttribute('href'),url);
+        if(u?.pathname!=='/webapps/assignment/uploadAssignment'||u.searchParams.get('course_id')!==courseId)return [];
+        const id=u.searchParams.get('content_id');return /^_\d+_\d+$/.test(id||'')?[id]:[];
+      }))];
+      return {title,status,...(ids.length===1?{id:ids[0]}:{})};
     }).filter(x => x.title);
   }
   const menu = doc.querySelector('#courseMenuPalette_contents');
